@@ -515,6 +515,10 @@ final class InteropRepository
                 'site_id' => $newSiteId,
                 'updated_at' => Carbon::now(),
             ]);
+            DB::table(LauncherSchema::INTEROP_FEATURED)->where('peer_site_id', $oldSiteId)->update([
+                'peer_site_id' => $newSiteId,
+                'updated_at' => Carbon::now(),
+            ]);
 
             return true;
         });

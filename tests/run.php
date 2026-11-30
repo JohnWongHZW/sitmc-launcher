@@ -39,6 +39,7 @@ namespace {
     use SITMinecraft\Launcher\Interop\InteropRules;
     use SITMinecraft\Launcher\Interop\PeerMerger;
     use SITMinecraft\Launcher\Interop\SiteDocumentBuilder;
+    use SITMinecraft\Launcher\Manifest\ExternalPackProbe;
     use SITMinecraft\Launcher\Manifest\ManifestBuilder;
     use SITMinecraft\Launcher\Skin\TextureRules;
     use SITMinecraft\Launcher\Update\SemanticVersion;
@@ -81,10 +82,10 @@ namespace {
     $check('resolveMaxWidth falls back to 8192 when empty', TextureRules::resolveMaxWidth('') === 8192);
     $check('resolveMaxWidth falls back to 8192 when below 64', TextureRules::resolveMaxWidth(32) === 8192);
 
-    $check('nameAllowed accepts empty regexp', TextureRules::nameAllowed('绿袍尊者', '') === true);
-    $check('nameAllowed supports delimited Blessing Skin regexp', TextureRules::nameAllowed('FireFly_01', '/^[A-Za-z0-9_]+$/') === true);
+    $check('nameAllowed accepts empty regexp', TextureRules::nameAllowed('测试皮肤', '') === true);
+    $check('nameAllowed supports delimited Blessing Skin regexp', TextureRules::nameAllowed('Sample_01', '/^[A-Za-z0-9_]+$/') === true);
     $check('nameAllowed rejects mismatch on delimited regexp', TextureRules::nameAllowed('bad name!', '/^[A-Za-z0-9_]+$/') === false);
-    $check('nameAllowed supports bare undelimited pattern', TextureRules::nameAllowed('FireFly_01', '^[A-Za-z0-9_]+$') === true);
+    $check('nameAllowed supports bare undelimited pattern', TextureRules::nameAllowed('Sample_01', '^[A-Za-z0-9_]+$') === true);
     $check('nameAllowed fails open on broken admin regexp', TextureRules::nameAllowed('anything', '/[unclosed') === true);
 
     $check('sameSlotCategory matches steve and alex', TextureRules::sameSlotCategory('steve', 'alex') === true);
@@ -141,9 +142,14 @@ namespace {
     $rMulti = PackStreamResponse::parseRange('bytes=0-10, 20-30', 1000);
     $check('multi-range falls back to 200', $rMulti['status'] === 200);
 
-    // 4. SSRF guard, announcements, updates, interop builders
+    // 4. SSRF guard (initial + redirects), announcements, updates, interop builders
     $check('publicHost rejects localhost and private IPv4', ! InteropRules::publicHost('127.0.0.1') && ! InteropRules::publicHost('192.168.1.1') && ! InteropRules::publicHost('localhost'));
     $check('publicHost accepts public domain', InteropRules::publicHost('cloud.sitmc.club') === true);
+    $check('probe allows public HTTPS redirect', ExternalPackProbe::resolveRedirectUrl('https://cdn.example.com/a/pack.mrpack', 'https://dl.example.com/b/pack.mrpack') === 'https://dl.example.com/b/pack.mrpack');
+    $check('probe resolves relative redirect on same public host', ExternalPackProbe::resolveRedirectUrl('https://cdn.example.com/a/pack.mrpack', '/v2/pack.mrpack') === 'https://cdn.example.com/v2/pack.mrpack');
+    $check('probe blocks redirect to loopback IP', ExternalPackProbe::resolveRedirectUrl('https://cdn.example.com/pack.mrpack', 'http://127.0.0.1/secret') === null);
+    $check('probe blocks redirect to private RFC1918 IP', ExternalPackProbe::resolveRedirectUrl('https://cdn.example.com/pack.mrpack', 'http://169.254.169.254/latest/meta-data') === null);
+    $check('probe blocks non-HTTP scheme redirect', ExternalPackProbe::resolveRedirectUrl('https://cdn.example.com/pack.mrpack', 'file:///etc/passwd') === null);
 
     $annBuilder = new AnnouncementBuilder();
     $anns = $annBuilder->build([[

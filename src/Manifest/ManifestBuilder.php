@@ -32,36 +32,7 @@ final class ManifestBuilder
         bool $forceUpdate = false,
         ?int $publishedAt = null
     ): array {
-        $instances = [];
-
-        foreach ($rows as $row) {
-            if (! (bool) ($row['enabled'] ?? true)) {
-                continue;
-            }
-
-            $packUrl = $this->packUrlFor($row);
-
-            if (ManifestRules::publishProblem($row, $packUrl) !== null) {
-                continue;
-            }
-
-            $instances[] = $this->instance($row, $packUrl);
-        }
-
-        usort($instances, static function (array $left, array $right): int {
-            return [$left['sort'], $left['name']] <=> [$right['sort'], $right['name']];
-        });
-
-        return [
-            'schema' => ManifestRules::SCHEMA,
-            'generated_at' => gmdate('Y-m-d\TH:i:s\Z', $publishedAt ?? time()),
-            'launcher' => [
-                'min_version' => self::textOrNull($minVersion),
-                'latest_version' => self::textOrNull($latestVersion),
-                'force_update' => $forceUpdate,
-            ],
-            'instances' => $instances,
-        ];
+        return $this->buildWithFeatured($rows, [], $minVersion, $latestVersion, $forceUpdate, $publishedAt);
     }
 
     /**

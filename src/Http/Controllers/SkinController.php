@@ -153,6 +153,12 @@ final class SkinController
             FILTER_NULL_ON_FAILURE
         );
 
+        /** @var \Illuminate\Filesystem\FilesystemAdapter $disk */
+        $disk = Storage::disk('textures');
+        if ($disk->missing($hash)) {
+            $disk->put($hash, $storedBytes);
+        }
+
         $texture = new Texture();
         $texture->name = $name;
         $texture->type = $type;
@@ -163,12 +169,6 @@ final class SkinController
         $texture->likes = 1;
         $texture->upload_at = now();
         $texture->save();
-
-        /** @var \Illuminate\Filesystem\FilesystemAdapter $disk */
-        $disk = Storage::disk('textures');
-        if ($disk->missing($hash)) {
-            $disk->put($hash, $storedBytes);
-        }
 
         $owner->closet()->syncWithoutDetaching([$texture->tid => ['item_name' => $name]]);
 
