@@ -2,6 +2,8 @@
 
 namespace SITMinecraft\Launcher\Manifest;
 
+use SITMinecraft\Launcher\Interop\InteropRules;
+
 /**
  * Probes an externally hosted pack so the admin form can auto-fill size and
  * SHA-1 instead of asking the administrator to compute them by hand.
@@ -29,8 +31,9 @@ final class ExternalPackProbe
         }
 
         $url = trim($url);
+        $host = parse_url($url, PHP_URL_HOST);
 
-        if (! preg_match('~^https?://~i', $url) || parse_url($url, PHP_URL_HOST) === null) {
+        if (! preg_match('~^https?://~i', $url) || ! is_string($host) || ! InteropRules::publicHost($host)) {
             return ['ok' => false, 'error' => 'url-invalid'];
         }
 

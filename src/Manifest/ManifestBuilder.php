@@ -123,10 +123,16 @@ final class ManifestBuilder
      * Stable identifier of a document, so a manifest that did not change can be
      * answered with 304 instead of being downloaded again.
      *
+     * `generated_at` reflects the request timestamp rather than catalog content,
+     * so it is excluded from the digest; otherwise the ETag would change every
+     * second and defeat conditional caching.
+     *
      * @param  array<string, mixed>  $document
      */
     public function etag(array $document): string
     {
+        unset($document['generated_at']);
+
         return '"'.sha1($this->encode($document)).'"';
     }
 

@@ -3,6 +3,7 @@
 namespace SITMinecraft\Launcher\Http\Controllers;
 
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use SITMinecraft\Launcher\Http\PackStreamResponse;
 use SITMinecraft\Launcher\Manifest\LauncherRepository;
@@ -22,7 +23,7 @@ final class PackController
         private PackStore $packs,
     ) {}
 
-    public function show(string $instanceId, int $revision): Response|RedirectResponse
+    public function show(Request $request, string $instanceId, int $revision): Response|RedirectResponse
     {
         $pack = $this->repository->pack($instanceId, $revision);
 
@@ -46,7 +47,7 @@ final class PackController
         $absolute = $this->packs->absolutePath($diskPath);
 
         if ($absolute !== null) {
-            return new PackStreamResponse($absolute, $name);
+            return new PackStreamResponse($absolute, $name, $request->header('Range'));
         }
 
         $contents = $this->packs->contents($diskPath);

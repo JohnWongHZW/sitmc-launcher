@@ -45,10 +45,15 @@ return function ($plugin) {
     app()->singleton(ExternalPackProbe::class);
 
     app()->singleton(TokenVerifier::class, function () {
-        return new TokenVerifier(config(
-            'sitmc-launcher.userinfo_url',
-            'https://skin.sitmc.club/api/janus/userinfo'
-        ));
+        $configured = trim((string) config('sitmc-launcher.userinfo_url', ''));
+        if ($configured === '') {
+            $siteUrl = function_exists('option') ? trim((string) option('site_url', '')) : '';
+            $configured = $siteUrl !== ''
+                ? rtrim($siteUrl, '/').'/api/janus/userinfo'
+                : 'https://skin.sitmc.club/api/janus/userinfo';
+        }
+
+        return new TokenVerifier($configured);
     });
 
     // mc-interop v1: storage, peer puller and the single serializer. Everything

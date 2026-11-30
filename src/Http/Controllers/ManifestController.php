@@ -5,6 +5,7 @@ namespace SITMinecraft\Launcher\Http\Controllers;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use SITMinecraft\Launcher\Interop\InteropRepository;
+use SITMinecraft\Launcher\Interop\InteropRules;
 use SITMinecraft\Launcher\Interop\SiteDocumentService;
 use SITMinecraft\Launcher\Manifest\LauncherRepository;
 use SITMinecraft\Launcher\Manifest\ManifestBuilder;
@@ -36,8 +37,9 @@ final class ManifestController
         // Featured local instances are forced to sort = -1, and featured peer
         // instances are injected into the same document, also at sort = -1,
         // so the launcher's home page renders them first.
-        $featuredLocal = $this->interop->featuredLocalIds();
-        $featuredPeers = $this->interop->featuredPeerIds();
+        $featured = $this->interop->featuredGrouped();
+        $featuredLocal = $featured['local'];
+        $featuredPeers = $featured['peers'];
 
         $document = $builder->buildWithFeatured(
             $this->repository->rows(),
@@ -48,6 +50,7 @@ final class ManifestController
         );
 
         if ($featuredPeers !== []) {
+            $this->documents->scheduleRefresh();
             $friends = $this->documents->friends($request->root())['document'];
 
             foreach ($friends['sites'] ?? [] as $siteRow) {
@@ -80,15 +83,19 @@ final class ManifestController
         }
 
         $etag = $builder->etag($document);
+        $cacheControl = 'no-cache, must-revalidate';
 
-        if (trim((string) $request->header('If-None-Match')) === $etag) {
-            return response('', 304, ['ETag' => $etag]);
+        if (InteropRules::ifNoneMatch($request->header('If-None-Match'), $etag)) {
+            return response('', 304, [
+                'ETag' => $etag,
+                'Cache-Control' => $cacheControl,
+            ]);
         }
 
         return response($builder->encode($document), 200, [
             'Content-Type' => 'application/json',
             'ETag' => $etag,
-            'Cache-Control' => 'no-cache, must-revalidate',
+            'Cache-Control' => $cacheControl,
         ]);
     }
 }

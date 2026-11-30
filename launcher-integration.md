@@ -233,16 +233,20 @@ GET /api/launcher/update/{target}/{arch}/{currentVersion}?channel=release
 - 没有可用实例的友站不会出现。
 - 不做友站页可以完全忽略这个接口。
 
-## 8. 皮肤（可选，需要会话）
+## 8. 皮肤与披风（可选，需要会话）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/launcher/skins?player=<角色名>` | 查角色当前皮肤 |
-| POST | `/api/launcher/skins` | 上传皮肤（`multipart/form-data`） |
-| PUT | `/api/launcher/skins/equip` | 装备某个皮肤 |
-| DELETE | `/api/launcher/skins?player=<角色名>` | 移除皮肤 |
+| GET | `/api/launcher/skins?player=<角色名>` | 查角色当前皮肤/披风、衣柜列表及站点上传限制 `limits` |
+| POST | `/api/launcher/skins?player=<角色名>&type=<steve\|alex\|cape>&name=<名称>` | 上传皮肤或披风（支持原始 `image/png` 请求体，也兼容 `multipart/form-data` `file` 字段） |
+| PUT | `/api/launcher/skins/equip` | 原子装备皮肤和/或披风，请求体 `{ "player", "skin"?, "cape"? }`（传 `0` 表示卸下） |
+| DELETE | `/api/launcher/skins` | 从衣柜移除贴图，请求体 `{ "player", "tid" }`（若角色正穿着则同步卸下） |
 
-这组接口用玩家自己的启动器会话鉴权（不是站点 Passport token），未登录返回 `401`，并带 `{ "error", "message" }`。限流 30 次/分钟。
+规则说明：
+- 贴图尺寸校验与网页皮肤站保持一致：像素上限取站点配置 `max_texture_width`（默认 `8192`），宽高需为 `64×32` 的整数倍；`steve`（粗手臂）同时允许 `1:1`（现代 `64×64` 等）和 `2:1`（旧版 `64×32` 等），`alex`（细手臂）仅允许 `1:1`，`cape`（披风）仅允许 `2:1`。
+- `GET /api/launcher/skins` 会附带 `limits: { "max_texture_width", "max_upload_file_size_kb" }`，供客户端动态获取当前站点的真实上传限制。
+- `PUT /api/launcher/skins/equip` 支持在同一次请求中同时传 `skin` 和 `cape`，服务端会先校验所有槽位再落库，避免部分成功。
+- 这组接口用玩家自己的启动器会话鉴权（不是站点 Passport token），未登录返回 `401`，并带 `{ "error", "message" }`。限流 30 次/分钟。
 
 ## 9. 实现清单（最小可用）
 

@@ -263,19 +263,34 @@ final class InteropRepository
     }
 
     /**
+     * Featured entries split into local ids and peer-grouped ids in one query.
+     *
+     * @return array{local: array<int, string>, peers: array<string, array<int, string>>}
+     */
+    public function featuredGrouped(): array
+    {
+        $local = [];
+        $peers = [];
+
+        foreach ($this->featured() as $row) {
+            if ($row['peer_site_id'] === null) {
+                $local[] = $row['instance_id'];
+            } else {
+                $peers[$row['peer_site_id']][] = $row['instance_id'];
+            }
+        }
+
+        return ['local' => $local, 'peers' => $peers];
+    }
+
+    /**
      * Local featured ids only (peer_site_id null) — used by the manifest.
      *
      * @return array<int, string>
      */
     public function featuredLocalIds(): array
     {
-        return array_map(
-            static fn (array $row): string => (string) $row['instance_id'],
-            array_values(array_filter(
-                $this->featured(),
-                static fn (array $row): bool => $row['peer_site_id'] === null
-            ))
-        );
+        return $this->featuredGrouped()['local'];
     }
 
     /**
@@ -286,17 +301,7 @@ final class InteropRepository
      */
     public function featuredPeerIds(): array
     {
-        $map = [];
-
-        foreach ($this->featured() as $row) {
-            if ($row['peer_site_id'] === null) {
-                continue;
-            }
-
-            $map[$row['peer_site_id']][] = $row['instance_id'];
-        }
-
-        return $map;
+        return $this->featuredGrouped()['peers'];
     }
 
     /**
@@ -552,8 +557,11 @@ final class InteropRepository
 
     public function deletePeer(string $siteId): void
     {
-        DB::table(LauncherSchema::INTEROP_PEERS)->where('site_id', $siteId)->delete();
-        $this->deleteSnapshot($siteId);
+        DB::transaction(function () use ($siteId): void {
+            DB::table(LauncherSchema::INTEROP_PEERS)->where('site_id', $siteId)->delete();
+            DB::table(LauncherSchema::INTEROP_FEATURED)->where('peer_site_id', $siteId)->delete();
+            $this->deleteSnapshot($siteId);
+        });
     }
 
     /**
