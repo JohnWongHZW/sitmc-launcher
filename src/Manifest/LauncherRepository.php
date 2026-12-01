@@ -110,8 +110,16 @@ final class LauncherRepository
 
     public function deleteInstance(string $instanceId): void
     {
-        DB::table(LauncherSchema::PACKS)->where('instance_id', $instanceId)->delete();
-        DB::table(LauncherSchema::INSTANCES)->where('instance_id', $instanceId)->delete();
+        DB::transaction(static function () use ($instanceId): void {
+            DB::table(LauncherSchema::PACKS)->where('instance_id', $instanceId)->delete();
+            DB::table(LauncherSchema::INTEROP_SERVERS)->where('instance_id', $instanceId)->delete();
+            DB::table(LauncherSchema::INTEROP_ENDPOINTS)->where('instance_id', $instanceId)->delete();
+            DB::table(LauncherSchema::INTEROP_FEATURED)
+                ->whereNull('peer_site_id')
+                ->where('instance_id', $instanceId)
+                ->delete();
+            DB::table(LauncherSchema::INSTANCES)->where('instance_id', $instanceId)->delete();
+        });
     }
 
     /**

@@ -11,6 +11,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use SITMinecraft\Launcher\Auth\TokenVerifier;
+use SITMinecraft\Launcher\Skin\TextureRules;
 
 /**
  * The skin endpoints the launcher uses on behalf of a signed-in player.
@@ -28,8 +29,6 @@ use SITMinecraft\Launcher\Auth\TokenVerifier;
  */
 final class SkinController
 {
-    private const MAX_DIMENSION_PIXELS = 1024;
-
     public function __construct(private Filter $filter) {}
 
     public function index(Request $request): JsonResponse
@@ -46,7 +45,7 @@ final class SkinController
 
         $player = Player::where('uid', $owner->uid)->where('name', $playerName)->first();
         if ($player === null) {
-            return $this->failure('unknown_player', 'That character does not belong to this account.');
+            return $this->failure('unknown_player', 'That character does not belong to this account.', 404);
         }
 
         return response()->json([
@@ -60,6 +59,10 @@ final class SkinController
                 ->get()
                 ->map(fn (Texture $texture): array => $this->textureView($texture))
                 ->all(),
+            'limits' => [
+                'max_texture_width' => $this->maxTextureWidth(),
+                'max_upload_file_size_kb' => $this->maxUploadFileSizeKb(),
+            ],
         ]);
     }
 
@@ -75,31 +78,37 @@ final class SkinController
             return $this->failure('missing_player', 'A character name is required.');
         }
         if (Player::where('uid', $owner->uid)->where('name', $playerName)->doesntExist()) {
-            return $this->failure('unknown_player', 'That character does not belong to this account.');
+            return $this->failure('unknown_player', 'That character does not belong to this account.', 404);
         }
 
         $type = (string) $request->input('type', '');
-        if (!in_array($type, ['steve', 'alex', 'cape'], true)) {
-            return $this->failure('invalid_type', 'Type must be steve, alex or cape.');
+        if (! in_array($type, TextureRules::TYPES, true)) {
+            return $this->failure('invalid_type', 'Type must be steve, alex or cape.', 422);
         }
 
-        $bytes = $request->getContent();
-        if (!is_string($bytes) || $bytes === '') {
-            return $this->failure('missing_file', 'The request body must be the PNG texture.');
+        $bytes = $this->uploadedBytes($request);
+        if ($bytes === null || $bytes === '') {
+            return $this->failure('missing_file', 'The request must carry the PNG texture as raw body or multipart file.');
         }
-        if (strlen($bytes) > max(1, (int) option('max_upload_file_size')) * 1024) {
-            return $this->failure('file_too_large', 'The texture exceeds the size this site accepts.');
+
+        $maxKilobytes = $this->maxUploadFileSizeKb();
+        if (strlen($bytes) > $maxKilobytes * 1024) {
+            return $this->failure(
+                'file_too_large',
+                "The texture exceeds the {$maxKilobytes} KB size limit this site accepts.",
+                413
+            );
         }
 
         $size = @getimagesizefromstring($bytes);
         if ($size === false || $size[2] !== IMAGETYPE_PNG) {
-            return $this->failure('invalid_image', 'The texture must be a PNG image.');
+            return $this->failure('invalid_image', 'The texture must be a PNG image.', 422);
         }
 
         [$width, $height] = $size;
-        $problem = $this->dimensionProblem($type, $width, $height);
+        $problem = TextureRules::dimensionProblem($type, $width, $height, $this->maxTextureWidth());
         if ($problem !== null) {
-            return $this->failure('invalid_size', $problem);
+            return $this->failure('invalid_size', $problem, 422);
         }
 
         $name = trim((string) $request->input('name', ''));
@@ -107,17 +116,30 @@ final class SkinController
             return $this->failure('missing_name', 'A texture name is required.');
         }
 
-        $regexp = option('texture_name_regexp');
-        if (is_string($regexp) && $regexp !== '' && @preg_match('/'.$regexp.'/u', $name) !== 1) {
-            return $this->failure('invalid_name', 'That texture name is not allowed on this site.');
+        if (! TextureRules::nameAllowed($name, option('texture_name_regexp'))) {
+            return $this->failure('invalid_name', 'That texture name is not allowed on this site.', 422);
         }
 
-        $hash = hash('sha256', $bytes);
-        $duplicate = Texture::where('hash', $hash)
+        $rawHash = hash('sha256', $bytes);
+        $storedBytes = $this->sanitizePng($bytes);
+        $hash = hash('sha256', $storedBytes);
+
+        // Check both the Imagick-sanitized hash (matches web uploads) and the
+        // raw byte hash (matches textures uploaded by older versions of this
+        // plugin) so identical textures deduplicate across both surfaces.
+        $candidateHashes = array_values(array_unique([$hash, $rawHash]));
+        $duplicate = Texture::whereIn('hash', $candidateHashes)
             ->where(fn ($query) => $query->where('public', true)->orWhere('uploader', $owner->uid))
-            ->first();
+            ->get()
+            ->first(static fn (Texture $candidate): bool => TextureRules::sameSlotCategory((string) $candidate->type, $type));
+
         if ($duplicate !== null) {
-            $owner->closet()->syncWithoutDetaching([$duplicate->tid => ['item_name' => $duplicate->name]]);
+            $alreadyInCloset = $owner->closet()->where('texture_tid', $duplicate->tid)->exists();
+            if (! $alreadyInCloset) {
+                $owner->closet()->attach($duplicate->tid, ['item_name' => $duplicate->name]);
+                $duplicate->likes = (int) $duplicate->likes + 1;
+                $duplicate->save();
+            }
 
             return response()->json([
                 'texture' => $this->textureView($duplicate),
@@ -131,21 +153,22 @@ final class SkinController
             FILTER_NULL_ON_FAILURE
         );
 
+        /** @var \Illuminate\Filesystem\FilesystemAdapter $disk */
+        $disk = Storage::disk('textures');
+        if ($disk->missing($hash)) {
+            $disk->put($hash, $storedBytes);
+        }
+
         $texture = new Texture();
         $texture->name = $name;
         $texture->type = $type;
         $texture->hash = $hash;
-        $texture->size = max(1, (int) ceil(strlen($bytes) / 1024));
+        $texture->size = max(1, (int) ceil(strlen($storedBytes) / 1024));
         $texture->public = $isPublic ?? true;
         $texture->uploader = $owner->uid;
+        $texture->likes = 1;
         $texture->upload_at = now();
         $texture->save();
-
-        /** @var \Illuminate\Filesystem\FilesystemAdapter $disk */
-        $disk = Storage::disk('textures');
-        if ($disk->missing($hash)) {
-            $disk->put($hash, $bytes);
-        }
 
         $owner->closet()->syncWithoutDetaching([$texture->tid => ['item_name' => $name]]);
 
@@ -171,45 +194,59 @@ final class SkinController
 
         $player = Player::where('uid', $owner->uid)->where('name', $playerName)->first();
         if ($player === null) {
-            return $this->failure('unknown_player', 'That character does not belong to this account.');
+            return $this->failure('unknown_player', 'That character does not belong to this account.', 404);
         }
 
-        $changed = false;
+        // Validate every requested slot before mutating the player so a combined
+        // `{skin, cape}` request never leaves the character half-updated on error.
+        /** @var array<string, array{tid: int, texture: ?Texture}> $planned */
+        $planned = [];
         foreach (['skin', 'cape'] as $slot) {
-            if (!$request->has($slot)) {
+            if (! $request->has($slot)) {
                 continue;
             }
 
             $tid = (int) $request->input($slot);
             if ($tid === 0) {
-                $player->{'tid_'.$slot} = 0;
-                $player->save();
-                $dispatcher->dispatch('player.texture.reset', [$player, $slot]);
-                $changed = true;
-
+                $planned[$slot] = ['tid' => 0, 'texture' => null];
                 continue;
             }
 
             $texture = Texture::find($tid);
             if ($texture === null) {
-                return $this->failure('unknown_texture', 'That texture does not exist.');
+                return $this->failure('unknown_texture', 'That texture does not exist.', 404);
             }
-            if ($texture->type !== $slot && !($slot === 'skin' && in_array($texture->type, ['steve', 'alex'], true))) {
-                return $this->failure('wrong_texture_type', "Texture {$tid} cannot be used as a {$slot}.");
+            if ($texture->type !== $slot && ! ($slot === 'skin' && in_array($texture->type, ['steve', 'alex'], true))) {
+                return $this->failure('wrong_texture_type', "Texture {$tid} cannot be used as a {$slot}.", 422);
             }
             if ($owner->closet()->where('texture_tid', $tid)->doesntExist()) {
-                return $this->failure('not_in_closet', 'That texture is not in this account\'s closet.');
+                return $this->failure('not_in_closet', 'That texture is not in this account\'s closet.', 404);
             }
 
-            $dispatcher->dispatch('player.texture.updating', [$player, $texture]);
-            $player->{'tid_'.$slot} = $tid;
-            $player->save();
-            $dispatcher->dispatch('player.texture.updated', [$player, $texture]);
-            $changed = true;
+            $planned[$slot] = ['tid' => $tid, 'texture' => $texture];
         }
 
-        if (!$changed) {
+        if ($planned === []) {
             return $this->failure('nothing_to_change', 'Provide a skin or cape texture id.');
+        }
+
+        foreach ($planned as $slot => $change) {
+            if ($change['texture'] !== null) {
+                $dispatcher->dispatch('player.texture.updating', [$player, $change['texture']]);
+            }
+            $player->{'tid_'.$slot} = $change['tid'];
+        }
+
+        $player->save();
+        $player->unsetRelation('skin');
+        $player->unsetRelation('cape');
+
+        foreach ($planned as $slot => $change) {
+            if ($change['texture'] === null) {
+                $dispatcher->dispatch('player.texture.reset', [$player, $slot]);
+            } else {
+                $dispatcher->dispatch('player.texture.updated', [$player, $change['texture']]);
+            }
         }
 
         return response()->json([
@@ -222,8 +259,8 @@ final class SkinController
     }
 
     /**
-     * Takes a texture out of the caller's closet, unequipping it first when the
-     * character is wearing it.
+     * Takes a texture out of the caller's closet, unequipping it first from any
+     * of the caller's characters currently wearing it.
      *
      * The texture row and its file stay on the site, exactly as the website's own
      * closet behaves: this only ends the account's use of it.
@@ -242,7 +279,7 @@ final class SkinController
 
         $player = Player::where('uid', $owner->uid)->where('name', $playerName)->first();
         if ($player === null) {
-            return $this->failure('unknown_player', 'That character does not belong to this account.');
+            return $this->failure('unknown_player', 'That character does not belong to this account.', 404);
         }
 
         $tid = (int) $request->input('tid');
@@ -250,20 +287,43 @@ final class SkinController
             return $this->failure('missing_texture', 'A texture id is required.');
         }
         if ($owner->closet()->where('texture_tid', $tid)->doesntExist()) {
-            return $this->failure('not_in_closet', 'That texture is not in this account\'s closet.');
+            return $this->failure('not_in_closet', 'That texture is not in this account\'s closet.', 404);
         }
 
-        foreach (['skin', 'cape'] as $slot) {
-            if ((int) $player->{'tid_'.$slot} !== $tid) {
-                continue;
+        $affectedPlayers = Player::where('uid', $owner->uid)
+            ->where(static function ($query) use ($tid): void {
+                $query->where('tid_skin', $tid)->orWhere('tid_cape', $tid);
+            })
+            ->get();
+
+        foreach ($affectedPlayers as $affected) {
+            $resetSlots = [];
+            foreach (['skin', 'cape'] as $slot) {
+                if ((int) $affected->{'tid_'.$slot} !== $tid) {
+                    continue;
+                }
+
+                $affected->{'tid_'.$slot} = 0;
+                $resetSlots[] = $slot;
             }
 
-            $player->{'tid_'.$slot} = 0;
-            $player->save();
-            $dispatcher->dispatch('player.texture.reset', [$player, $slot]);
+            if ($resetSlots !== []) {
+                $affected->save();
+                foreach ($resetSlots as $slot) {
+                    $dispatcher->dispatch('player.texture.reset', [$affected, $slot]);
+                }
+            }
         }
 
         $owner->closet()->detach($tid);
+
+        $texture = Texture::find($tid);
+        if ($texture !== null && (int) $texture->likes > 0) {
+            $texture->likes = (int) $texture->likes - 1;
+            $texture->save();
+        }
+
+        $player->refresh();
 
         return response()->json([
             'player' => [
@@ -293,7 +353,7 @@ final class SkinController
 
         $player = Player::where('name', $playerName)->first();
         if ($player === null || $player->user === null) {
-            return $this->failure('unknown_player', 'No character on this site matches the token.');
+            return $this->failure('unknown_player', 'No character on this site matches the token.', 404);
         }
 
         return $player->user;
@@ -311,32 +371,64 @@ final class SkinController
         return $token === '' ? null : $token;
     }
 
-    /**
-     * The reason a texture of this type cannot have these dimensions, mirroring the
-     * size rules the upload page enforces.
-     */
-    private function dimensionProblem(string $type, int $width, int $height): ?string
+    private function uploadedBytes(Request $request): ?string
     {
-        if ($width <= 0 || $height <= 0
-            || $width > self::MAX_DIMENSION_PIXELS || $height > self::MAX_DIMENSION_PIXELS) {
-            return "A texture cannot be {$width}x{$height}.";
-        }
-        if ($width % 64 !== 0 || $height % 32 !== 0) {
-            return "A texture must be a multiple of 64x32; got {$width}x{$height}.";
+        $file = $request->file('file');
+        if ($file !== null && $file->isValid()) {
+            $contents = @file_get_contents($file->getRealPath());
+
+            return is_string($contents) ? $contents : null;
         }
 
-        $ratio = $width / $height;
-        if ($type === 'cape') {
-            return $ratio == 2.0 ? null : "A cape must be twice as wide as it is tall; got {$width}x{$height}.";
-        }
-        if ($ratio == 1.0) {
-            return $type === 'alex' ? null : "The classic model needs a 2:1 texture; got {$width}x{$height}.";
-        }
-        if ($ratio == 2.0) {
-            return $type === 'alex' ? "The slim model needs a square texture; got {$width}x{$height}." : null;
+        $raw = $request->getContent();
+
+        return is_string($raw) ? $raw : null;
+    }
+
+    /**
+     * Strips ancillary PNG metadata chunks and normalizes compression with
+     * Imagick — matching Blessing Skin's web uploader (`SkinlibController`) —
+     * so identical textures hash identically across web and launcher uploads.
+     * Falls back to the original PNG bytes if Imagick is unavailable.
+     */
+    private function sanitizePng(string $bytes): string
+    {
+        if (! class_exists(\Intervention\Image\Facades\Image::class)) {
+            return $bytes;
         }
 
-        return "A skin must be square or twice as wide as it is tall; got {$width}x{$height}.";
+        try {
+            $image = \Intervention\Image\Facades\Image::make($bytes);
+            $core = $image->getCore();
+            if ($core instanceof \Imagick) {
+                $core->setOption('png:compression-filter', '0');
+                $core->setOption('png:compression-level', '9');
+                $core->setOption('png:compression-strategy', '0');
+                $core->setOption('png:exclude-chunk', 'all');
+                $core->stripImage();
+                $encoded = $image->encode('png')->getEncoded();
+
+                if (is_string($encoded) && $encoded !== '') {
+                    return $encoded;
+                }
+            }
+        } catch (\Throwable) {
+            // Fall back to the validated original PNG bytes.
+        }
+
+        return $bytes;
+    }
+
+    private function maxTextureWidth(): int
+    {
+        return TextureRules::resolveMaxWidth(
+            option('max_texture_width', TextureRules::DEFAULT_MAX_TEXTURE_WIDTH)
+        );
+    }
+
+    private function maxUploadFileSizeKb(): int
+    {
+        return max(1, (int) option('max_upload_file_size', 1024));
     }
 
     /**
@@ -348,9 +440,17 @@ final class SkinController
             return null;
         }
 
+        $pivotName = null;
+        if (isset($texture->pivot) && isset($texture->pivot->item_name)) {
+            $trimmed = trim((string) $texture->pivot->item_name);
+            if ($trimmed !== '') {
+                $pivotName = $trimmed;
+            }
+        }
+
         return [
             'tid' => $texture->tid,
-            'name' => $texture->name,
+            'name' => $pivotName ?? $texture->name,
             'type' => $texture->type,
             'model' => $texture->model,
             'public' => (bool) $texture->public,

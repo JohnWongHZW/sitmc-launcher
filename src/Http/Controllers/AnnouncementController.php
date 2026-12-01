@@ -2,9 +2,11 @@
 
 namespace SITMinecraft\Launcher\Http\Controllers;
 
+use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use SITMinecraft\Launcher\Announcement\AnnouncementBuilder;
 use SITMinecraft\Launcher\Announcement\AnnouncementRepository;
+use SITMinecraft\Launcher\Interop\InteropRules;
 
 /**
  * The public endpoint the launcher downloads remote announcements from.
@@ -22,14 +24,25 @@ final class AnnouncementController
 {
     public function __construct(private AnnouncementRepository $repository) {}
 
-    public function index(): Response
+    public function index(Request $request): Response
     {
         $builder = new AnnouncementBuilder();
         $entries = $builder->build($this->repository->rows());
+        $body = $builder->encode($entries);
+        $etag = InteropRules::etag($body);
+        $cacheControl = 'no-cache, must-revalidate';
 
-        return response($builder->encode($entries), 200, [
+        if (InteropRules::ifNoneMatch($request->header('If-None-Match'), $etag)) {
+            return response('', 304, [
+                'ETag' => $etag,
+                'Cache-Control' => $cacheControl,
+            ]);
+        }
+
+        return response($body, 200, [
             'Content-Type' => 'application/json',
-            'Cache-Control' => 'no-cache, must-revalidate',
+            'ETag' => $etag,
+            'Cache-Control' => $cacheControl,
         ]);
     }
 }

@@ -32,36 +32,7 @@ final class ManifestBuilder
         bool $forceUpdate = false,
         ?int $publishedAt = null
     ): array {
-        $instances = [];
-
-        foreach ($rows as $row) {
-            if (! (bool) ($row['enabled'] ?? true)) {
-                continue;
-            }
-
-            $packUrl = $this->packUrlFor($row);
-
-            if (ManifestRules::publishProblem($row, $packUrl) !== null) {
-                continue;
-            }
-
-            $instances[] = $this->instance($row, $packUrl);
-        }
-
-        usort($instances, static function (array $left, array $right): int {
-            return [$left['sort'], $left['name']] <=> [$right['sort'], $right['name']];
-        });
-
-        return [
-            'schema' => ManifestRules::SCHEMA,
-            'generated_at' => gmdate('Y-m-d\TH:i:s\Z', $publishedAt ?? time()),
-            'launcher' => [
-                'min_version' => self::textOrNull($minVersion),
-                'latest_version' => self::textOrNull($latestVersion),
-                'force_update' => $forceUpdate,
-            ],
-            'instances' => $instances,
-        ];
+        return $this->buildWithFeatured($rows, [], $minVersion, $latestVersion, $forceUpdate, $publishedAt);
     }
 
     /**
@@ -123,10 +94,16 @@ final class ManifestBuilder
      * Stable identifier of a document, so a manifest that did not change can be
      * answered with 304 instead of being downloaded again.
      *
+     * `generated_at` reflects the request timestamp rather than catalog content,
+     * so it is excluded from the digest; otherwise the ETag would change every
+     * second and defeat conditional caching.
+     *
      * @param  array<string, mixed>  $document
      */
     public function etag(array $document): string
     {
+        unset($document['generated_at']);
+
         return '"'.sha1($this->encode($document)).'"';
     }
 
